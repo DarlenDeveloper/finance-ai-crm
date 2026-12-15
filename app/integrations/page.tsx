@@ -25,6 +25,7 @@ type GmailStatus = {
   connected: boolean
   account: { email: string | null; name: string | null; picture: string | null; connectedAt: string | null } | null
 }
+type KacyberStatus = { configured: boolean; provider: "kacyber"; channel: "whatsapp" }
 
 type CatalogIntegration = {
   id: string
@@ -38,7 +39,6 @@ type CatalogIntegration = {
 }
 
 const catalog: CatalogIntegration[] = [
-  { id: "kacybers", name: "Kacybers SMS", short: "K", category: "SMS", description: "Send approved payment reminders to customer phone numbers and track delivery status.", color: "bg-amber-400", textColor: "text-black", features: ["SMS reminders", "Delivery tracking"] },
   { id: "zoho", name: "Zoho Books", short: "Z", category: "Accounting", description: "Push verified invoices, customers, tax codes, and payment status into Zoho Books.", color: "bg-gradient-to-br from-[#ef4444] via-[#facc15] to-[#3b82f6]", textColor: "text-white", features: ["Two-way sync", "Customer matching"] },
   { id: "quickbooks", name: "QuickBooks", short: "qb", category: "Accounting", description: "Create bills from approved scans and reconcile payments with QuickBooks Online.", color: "bg-[#2CA01C]", textColor: "text-white", features: ["Create bills", "Payment reconciliation"] },
 ]
@@ -55,6 +55,7 @@ export default function IntegrationsPage() {
   const { user } = useAuth()
   const { workspaceId, role } = useWorkspace()
   const [gmail, setGmail] = useState<GmailStatus | null>(null)
+  const [kacyber, setKacyber] = useState<KacyberStatus | null>(null)
   const [loading, setLoading] = useState(true)
   const [working, setWorking] = useState<"connect" | "disconnect" | null>(null)
   const [message, setMessage] = useState("")
@@ -71,10 +72,16 @@ export default function IntegrationsPage() {
     if (!workspaceId || !user) return
     setLoading(true)
     try {
-      const response = await fetch(`/api/integrations/gmail/status?workspaceId=${encodeURIComponent(workspaceId)}`, { headers: await authorizationHeaders(), cache: "no-store" })
-      const body = await response.json()
-      if (!response.ok) throw new Error(apiMessage(body, "Could not load Gmail status."))
-      setGmail(body as GmailStatus)
+      const headers = await authorizationHeaders()
+      const [gmailResponse, kacyberResponse] = await Promise.all([
+        fetch(`/api/integrations/gmail/status?workspaceId=${encodeURIComponent(workspaceId)}`, { headers, cache: "no-store" }),
+        fetch("/api/integrations/kacyber/status", { headers, cache: "no-store" }),
+      ])
+      const [gmailBody, kacyberBody] = await Promise.all([gmailResponse.json(), kacyberResponse.json()])
+      if (!gmailResponse.ok) throw new Error(apiMessage(gmailBody, "Could not load Gmail status."))
+      if (!kacyberResponse.ok) throw new Error(apiMessage(kacyberBody, "Could not load KaCyber status."))
+      setGmail(gmailBody as GmailStatus)
+      setKacyber(kacyberBody as KacyberStatus)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not load Gmail status.")
     } finally {
@@ -130,7 +137,7 @@ export default function IntegrationsPage() {
   }
 
   const visibleCatalog = useMemo(() => catalog.filter((item) => `${item.name} ${item.category}`.toLowerCase().includes(queryText.toLowerCase())), [queryText])
-  const connectedCount = gmail?.connected ? 1 : 0
+  const connectedCount = (gmail?.connected ? 1 : 0) + (kacyber?.configured ? 1 : 0)
 
   return <FinancePageShell title="Integrations" description="Connect secure delivery providers for approved customer reminders." action={<a href="https://support.google.com/accounts/answer/3466521" target="_blank" rel="noreferrer" className="flex h-11 items-center gap-2 rounded-xl border border-[#292929] px-4 text-xs text-[#888]">Manage Google access<ExternalLink className="h-3.5 w-3.5"/></a>}>
     {(message || error) ? <div className={`flex items-center rounded-xl border p-3 text-xs ${error ? "border-red-400/20 bg-red-400/10 text-red-200" : "border-[#86efac]/20 bg-[#86efac]/10 text-[#b8f7cc]"}`}><span>{error || message}</span><button onClick={() => { setMessage(""); setError("") }} className="ml-auto"><X className="h-4 w-4"/></button></div> : null}
@@ -138,7 +145,7 @@ export default function IntegrationsPage() {
     <div className="grid gap-4 sm:grid-cols-3">
       <StatCard label="Connected providers" value={`${connectedCount}`} detail="Available to reminder agents" color="text-[#86efac]"/>
       <StatCard label="Email delivery" value={gmail?.connected ? "Ready" : "Not connected"} detail={gmail?.account?.email || "Connect a Gmail sender"}/>
-      <StatCard label="SMS delivery" value="Not connected" detail="Kacybers setup is next" color="text-amber-300"/>
+      <StatCard label="WhatsApp delivery" value={kacyber?.configured ? "Ready" : "Not configured"} detail="KaCyber messaging" color={kacyber?.configured ? "text-[#86efac]" : "text-amber-300"}/>
     </div>
 
     <section className="overflow-hidden rounded-2xl border border-white/[0.05] bg-[#0d0d0d]">
@@ -149,6 +156,12 @@ export default function IntegrationsPage() {
           <div className="min-w-[240px] lg:text-right">{loading ? <span className="inline-flex items-center gap-2 text-xs text-[#777]"><Refresh className="h-4 w-4 animate-spin"/>Checking connection…</span> : gmail?.connected ? <div><p className="text-xs font-medium">{gmail.account?.name || gmail.account?.email}</p><p className="mt-1 text-[10px] text-[#666]">{gmail.account?.email}</p><div className="mt-3 flex gap-2 lg:justify-end"><button disabled={!canManage || Boolean(working)} onClick={connectGmail} className="rounded-lg border border-[#333] px-3 py-2 text-[10px] text-[#aaa] disabled:opacity-40">Reconnect</button><button disabled={!canManage || Boolean(working)} onClick={disconnectGmail} className="inline-flex items-center gap-1.5 rounded-lg border border-red-400/20 px-3 py-2 text-[10px] text-red-300 disabled:opacity-40">{working === "disconnect" ? <Refresh className="h-3.5 w-3.5 animate-spin"/> : <X className="h-3.5 w-3.5"/>}Disconnect</button></div></div> : <div><button disabled={!canManage || !gmail?.configured || Boolean(working)} onClick={connectGmail} className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-[#86efac] px-4 text-xs font-semibold text-black disabled:opacity-40">{working === "connect" ? <Refresh className="h-4 w-4 animate-spin"/> : <Mail className="h-4 w-4"/>}{working === "connect" ? "Opening Google…" : "Connect Gmail"}</button><p className="mt-2 text-[9px] text-[#666]">{!canManage ? "Only a workspace admin can connect Gmail." : !gmail?.configured ? "Server OAuth secrets are not configured yet." : "You will be redirected to Google."}</p></div>}</div>
         </div>
       </div>
+      <div className="border-t border-[#202020] p-5 md:p-6">
+        <div className="flex flex-col gap-5 rounded-2xl border border-[#242424] bg-[#111] p-5 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex items-start gap-4"><span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-amber-400 text-xl font-bold text-black">K</span><div><div className="flex flex-wrap items-center gap-2"><h3 className="text-sm font-semibold">KaCyber WhatsApp</h3>{kacyber?.configured ? <span className="inline-flex items-center gap-1 rounded-full bg-[#86efac]/10 px-2 py-1 text-[9px] text-[#86efac]"><CheckCircle className="h-3 w-3"/>Configured</span> : null}</div><p className="mt-2 max-w-xl text-xs leading-5 text-[#777]">Send invoice acknowledgements, missing-detail requests, and overdue payment reminders to customer WhatsApp numbers.</p><div className="mt-3 flex flex-wrap gap-2"><span className="rounded-full bg-[#1a1a1a] px-2.5 py-1.5 text-[9px] text-[#777]">Idempotent sends</span><span className="rounded-full bg-[#1a1a1a] px-2.5 py-1.5 text-[9px] text-[#777]">Server-only credentials</span><span className="rounded-full bg-[#1a1a1a] px-2.5 py-1.5 text-[9px] text-[#777]">Delivery records</span></div></div></div>
+          <p className={`text-xs ${kacyber?.configured ? "text-[#86efac]" : "text-amber-300"}`}>{loading ? "Checking configuration…" : kacyber?.configured ? "Ready for follow-ups" : "Add KaCyber app credentials"}</p>
+        </div>
+      </div>
     </section>
 
     <section className="rounded-2xl border border-white/[0.05] bg-[#0d0d0d]">
@@ -156,6 +169,6 @@ export default function IntegrationsPage() {
       <div className="grid gap-px bg-[#202020] md:grid-cols-2">{visibleCatalog.map((item) => <article key={item.id} className="bg-[#0d0d0d] p-5 md:p-6"><div className="flex items-center gap-3"><span className={`grid h-11 w-11 place-items-center rounded-xl font-bold ${item.color} ${item.textColor}`}>{item.short}</span><div><h3 className="text-sm font-medium">{item.name}</h3><p className="mt-1 text-[9px] uppercase tracking-widest text-[#555]">{item.category}</p></div></div><p className="mt-4 min-h-10 text-xs leading-5 text-[#777]">{item.description}</p><div className="mt-3 flex flex-wrap gap-2">{item.features.map((feature) => <span key={feature} className="inline-flex items-center gap-1 rounded-full bg-[#171717] px-2.5 py-1.5 text-[9px] text-[#777]"><Check className="h-3 w-3 text-[#86efac]"/>{feature}</span>)}</div><button disabled className="mt-5 inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#292929] text-xs text-[#666] opacity-60"><Plug className="h-4 w-4"/>Coming soon</button></article>)}</div>
     </section>
 
-    <div className="flex items-start gap-4 rounded-2xl border border-white/[0.05] bg-[#0d0d0d] p-5"><span className="grid h-10 w-10 place-items-center rounded-xl bg-[#86efac]/10 text-[#86efac]"><Sms className="h-4 w-4"/></span><div><h3 className="text-sm font-medium">Next: Kacybers SMS</h3><p className="mt-2 text-xs leading-5 text-[#666]">Once you provide the Kacybers API documentation, we can add secure SMS credentials, sender ID configuration, delivery receipts, and the same approval controls used for Gmail.</p></div></div>
+    <div className="flex items-start gap-4 rounded-2xl border border-white/[0.05] bg-[#0d0d0d] p-5"><span className="grid h-10 w-10 place-items-center rounded-xl bg-[#86efac]/10 text-[#86efac]"><Sms className="h-4 w-4"/></span><div><h3 className="text-sm font-medium">KaCyber delivery tracking</h3><p className="mt-2 text-xs leading-5 text-[#666]">Accepted sends are recorded now. Signed delivery callbacks can be enabled after KaCyber provides the callback signature specification.</p></div></div>
   </FinancePageShell>
 }

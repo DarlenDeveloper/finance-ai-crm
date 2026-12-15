@@ -59,3 +59,14 @@ npx vercel dev --listen 3000
 ```
 
 Integration documents are stored at `workspaces/{workspaceId}/integrations/gmail`. Firestore clients are explicitly denied access; authenticated HTTPS Functions expose connection metadata only. Disconnect attempts Google revocation and removes the local encrypted token regardless of revocation outcome.
+
+## KaCyber WhatsApp reminders
+
+Follow-up messages use the KaCyber WhatsApp API through Firebase HTTPS Functions. Configure the two server-only secrets before deploying:
+
+```bash
+firebase functions:secrets:set KACYBER_APP_ID --project ledger-ai-d1931
+firebase functions:secrets:set KACYBER_API_KEY --project ledger-ai-d1931
+```
+
+Vercel routes `/api/integrations/kacyber/status` and `/api/reminders/kacyber/send` to Firebase Functions. Only active super admins, admins, and developers with Follow-ups page access can send. Each invoice and reminder type uses a stable idempotency key, and accepted sends are recorded under `workspaces/{workspaceId}/reminders`.

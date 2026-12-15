@@ -14,11 +14,12 @@ const Mail = mk("MessageText1", "Bold")
 const Filter = mk("Filter")
 import { FinancePageShell, StatCard } from "@/components/finance-page-shell"
 import { useWorkspace } from "@/components/workspace-provider"
+import { useAuth } from "@/components/auth-provider"
 import { firebaseDb } from "@/lib/firebase"
 import { formatMoney } from "@/lib/demo-store"
 import { invoicePaymentState } from "@/lib/invoices/payment"
 
-type Channel = "email" | "sms"
+type Channel = "email" | "whatsapp"
 type Status = "uploading" | "uploaded" | "processing" | "needs_review" | "verified" | "rejected" | "failed"
 type Money = { amount?: number | null; currency?: string | null }
 type Invoice = {
@@ -31,6 +32,8 @@ type Invoice = {
 
 type FollowUp = {
   id: string
+  invoiceId: string
+  kind: "overdue" | "acknowledgement" | "missing_details"
   customer: string
   invoiceNumber: string
   channel: Channel
@@ -42,7 +45,7 @@ type FollowUp = {
 
 const channelMeta: Record<Channel, { label: string; icon: typeof MessageSquare; tone: string }> = {
   email: { label: "Email", icon: Mail, tone: "text-sky-300 bg-sky-400/10 border-sky-400/20" },
-  sms: { label: "SMS", icon: MessageSquare, tone: "text-amber-300 bg-amber-400/10 border-amber-400/20" },
+  whatsapp: { label: "WhatsApp", icon: MessageSquare, tone: "text-emerald-300 bg-emerald-400/10 border-emerald-400/20" },
 }
 
 const priorityTone: Record<string, string> = {
@@ -63,13 +66,13 @@ function buildFollowUps(invoices: Invoice[]): FollowUp[] {
 
     if (overdue) {
       list.push({
-        id: `${inv.id}-reminder`, customer, invoiceNumber: number, channel: inv.normalized?.customerPhone ? "sms" : "email", priority: "high", amount,
+        id: `${inv.id}-reminder`, invoiceId: inv.id, kind: "overdue", customer, invoiceNumber: number, channel: inv.normalized?.customerPhone ? "whatsapp" : "email", priority: "high", amount,
         reason: "Payment overdue",
         message: `Hi, invoice ${number}${amount != null ? ` for ${formatMoney(amount)}` : ""} is past its due date. Could you confirm the payment status?`,
       })
     } else if (inv.status === "needs_review") {
       list.push({
-        id: `${inv.id}-ack`, customer, invoiceNumber: number, channel: inv.normalized?.customerEmail ? "email" : "sms", priority: "low", amount,
+        id: `${inv.id}-ack`, invoiceId: inv.id, kind: "acknowledgement", customer, invoiceNumber: number, channel: inv.normalized?.customerPhone ? "whatsapp" : "email", priority: "low", amount,
         reason: "Invoice received",
         message: `Thanks for sending invoice ${number}. Our finance team is reviewing it and will confirm once approved.`,
       })
@@ -78,7 +81,7 @@ function buildFollowUps(invoices: Invoice[]): FollowUp[] {
     if (!(inv.normalized?.customerName || inv.normalized?.vendorName) || !inv.normalized?.invoiceNumber) {
       if (["needs_review", "verified"].includes(inv.status)) {
         list.push({
-          id: `${inv.id}-data`, customer, invoiceNumber: number, channel: inv.normalized?.customerPhone ? "sms" : "email", priority: "medium", amount,
+          id: `${inv.id}-data`, invoiceId: inv.id, kind: "missing_details", customer, invoiceNumber: number, channel: inv.normalized?.customerPhone ? "whatsapp" : "email", priority: "medium", amount,
           reason: "Missing details",
           message: `While processing ${number}, some required details were missing. Please share an updated copy when convenient.`,
         })
@@ -89,10 +92,13 @@ function buildFollowUps(invoices: Invoice[]): FollowUp[] {
 }
 
 export default function FollowUps() {
-  const { workspaceId, loading: workspaceLoading } = useWorkspace()
+  const { user } = useAuth()
+  const { workspaceId, loading: workspaceLoading, canOperate } = useWorkspace()
   const [invoices, setInvoices] = useState<Invoice[]>([])
   const [loading, setLoading] = useState(true)
   const [sent, setSent] = useState<string[]>([])
+  const [sending, setSending] = useState<string | null>(null)
+  const [error, setError] = useState("")
   const [channelFilter, setChannelFilter] = useState<Channel | "all">("all")
 
   useEffect(() => {
@@ -108,20 +114,40 @@ export default function FollowUps() {
 
   const counts = useMemo(() => ({
     email: followUps.filter((f) => f.channel === "email").length,
-    sms: followUps.filter((f) => f.channel === "sms").length,
+    whatsapp: followUps.filter((f) => f.channel === "whatsapp").length,
   }), [followUps])
 
-  return <FinancePageShell title="Follow-ups" description="Customer outreach through email and SMS, drafted from your invoices.">
+  async function sendFollowUp(followUp: FollowUp) {
+    if (followUp.channel !== "whatsapp") { setError("Email reminder sending is not connected yet."); return }
+    if (!user || !workspaceId) return
+    setSending(followUp.id); setError("")
+    try {
+      const response = await fetch("/api/reminders/kacyber/send", {
+        method: "POST",
+        headers: { authorization: `Bearer ${await user.getIdToken()}`, "content-type": "application/json" },
+        body: JSON.stringify({ workspaceId, invoiceId: followUp.invoiceId, kind: followUp.kind }),
+      })
+      const body = await response.json()
+      if (!response.ok) throw new Error(body?.error?.message || "The WhatsApp reminder could not be sent.")
+      setSent((current) => current.includes(followUp.id) ? current : [...current, followUp.id])
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The WhatsApp reminder could not be sent.")
+    } finally { setSending(null) }
+  }
+
+  return <FinancePageShell title="Follow-ups" description="Customer outreach through email and KaCyber WhatsApp, drafted from your invoices.">
     <div className="grid gap-4 sm:grid-cols-3">
-      <StatCard label="Ready to send" value={`${followUps.length - sent.length}`} detail="Across email and SMS" color="text-[#86efac]" />
+      <StatCard label="Ready to send" value={`${followUps.length - sent.length}`} detail="Across email and WhatsApp" color="text-[#86efac]" />
       <StatCard label="Email" value={`${counts.email}`} detail="Notices and payment reminders" />
-      <StatCard label="SMS" value={`${counts.sms}`} detail="Notices and payment reminders" />
+      <StatCard label="WhatsApp" value={`${counts.whatsapp}`} detail="Powered by KaCyber" />
     </div>
+
+    {error ? <div role="alert" className="rounded-xl border border-red-400/20 bg-red-400/10 p-3 text-xs text-red-200">{error}</div> : null}
 
     <div className="overflow-hidden rounded-2xl border border-white/[0.04] bg-[#0d0d0d]">
       <div className="flex flex-wrap items-center gap-2 border-b border-[#1c1c1c] p-4">
         <Filter className="h-4 w-4 text-[#666]" />
-        {(["all", "email", "sms"] as const).map((c) => (
+        {(["all", "email", "whatsapp"] as const).map((c) => (
           <button key={c} onClick={() => setChannelFilter(c)} className={`rounded-lg px-3 py-1.5 text-[11px] capitalize transition ${channelFilter === c ? "bg-[#86efac] text-black font-semibold" : "border border-[#292929] text-[#888] hover:text-white"}`}>
             {c === "all" ? "All channels" : channelMeta[c].label}
           </button>
@@ -156,7 +182,7 @@ export default function FollowUps() {
                   <td className="py-4 pr-5 text-right">
                     {isSent
                       ? <span className="inline-flex items-center gap-1.5 text-[11px] text-[#86efac]"><Check className="h-4 w-4" />Sent</span>
-                      : <button onClick={() => setSent((s) => [...s, f.id])} className="inline-flex items-center gap-1.5 rounded-lg bg-[#86efac] px-3 py-2 text-[10px] font-semibold text-black hover:bg-[#a7f3c0]"><Send className="h-4 w-4" />Send</button>}
+                      : <button disabled={!canOperate || f.channel !== "whatsapp" || sending === f.id} onClick={() => void sendFollowUp(f)} className="inline-flex items-center gap-1.5 rounded-lg bg-[#86efac] px-3 py-2 text-[10px] font-semibold text-black hover:bg-[#a7f3c0] disabled:cursor-not-allowed disabled:opacity-40"><Send className="h-4 w-4" />{sending === f.id ? "Sending…" : f.channel === "email" ? "Email unavailable" : "Send"}</button>}
                   </td>
                 </tr>
               )

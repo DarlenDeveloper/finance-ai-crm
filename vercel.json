@@ -11,6 +11,8 @@
     }
   ],
   "rewrites": [
+    { "source": "/api/integrations/kacyber/status", "destination": "https://us-central1-ledger-ai-d1931.cloudfunctions.net/kacyberStatus" },
+    { "source": "/api/reminders/kacyber/send", "destination": "https://us-central1-ledger-ai-d1931.cloudfunctions.net/sendKacyberReminder" },
     {
       "source": "/api/integrations/gmail/start",
       "destination": "https://us-central1-ledger-ai-d1931.cloudfunctions.net/gmailOAuthStart"

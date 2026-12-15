@@ -12,6 +12,7 @@ import { changedFields as computeChangedFields, normalize, validate } from "./no
 import { transitionPayment, type PaymentStatus } from "./payment.js"
 import type { Extraction } from "./schema.js"
 export { gmailOAuthStart, gmailOAuthCallback, gmailOAuthStatus, gmailOAuthDisconnect } from "./gmail.js"
+export { kacyberStatus, sendKacyberReminder } from "./kacyber.js"
 
 initializeApp()
 
