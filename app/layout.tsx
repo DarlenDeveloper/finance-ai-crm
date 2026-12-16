@@ -44,7 +44,7 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning className={poppins.variable}>
       <body className="antialiased">
-        <ThemeProvider attribute="class" defaultTheme="dark" enableSystem={false} disableTransitionOnChange>
+        <ThemeProvider attribute="class" defaultTheme="light" enableSystem={false} disableTransitionOnChange>
           <AuthProvider><WorkspaceProvider><RbacGate><DemoStoreProvider>{children}</DemoStoreProvider></RbacGate></WorkspaceProvider></AuthProvider>
         </ThemeProvider>
         <Analytics />
