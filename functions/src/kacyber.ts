@@ -14,6 +14,7 @@ const apiUrl = "https://kacyberpay.com/api/v1/whatsapp/messages"
 const allowedOrigins = new Set(["http://localhost:3000", "https://crm-companion.mercurycomputerslimited.com"])
 
 type ReminderKind = "overdue" | "acknowledgement" | "missing_details"
+type ReminderAudience = "customer" | "handler"
 
 class HttpError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message) }
@@ -52,16 +53,16 @@ async function actor(request: Request, page: "integrations" | "follow-ups", requ
   return user
 }
 
-function phone(value: unknown) {
+function phone(value: unknown, audience: ReminderAudience) {
   const digits = typeof value === "string" ? value.replace(/\D/g, "") : ""
   const normalized = digits.startsWith("0") ? `256${digits.slice(1)}` : digits
-  if (!/^256\d{9}$/.test(normalized)) throw new HttpError(400, "INVALID_PHONE", "The customer needs a valid Uganda phone number.")
+  if (!/^256\d{9}$/.test(normalized)) throw new HttpError(400, "INVALID_PHONE", `The ${audience} needs a valid Uganda phone number.`)
   return normalized
 }
 
 function text(value: unknown) { return typeof value === "string" && value.trim() ? value.trim() : null }
 
-function reminder(invoice: FirebaseFirestore.DocumentData, kind: ReminderKind) {
+function reminder(invoice: FirebaseFirestore.DocumentData, kind: ReminderKind, audience: ReminderAudience) {
   const normalized = invoice.normalized || {}
   const number = text(normalized.invoiceNumber) || "your invoice"
   const customer = text(normalized.customerName) || text(normalized.vendorName)
@@ -69,6 +70,14 @@ function reminder(invoice: FirebaseFirestore.DocumentData, kind: ReminderKind) {
   const amount = typeof normalized.total?.amount === "number" ? normalized.total.amount : null
   const currency = text(normalized.total?.currency) || "UGX"
   const amountText = amount == null ? "" : ` for ${currency} ${amount.toLocaleString("en-US", { maximumFractionDigits: 2 })}`
+  if (audience === "handler") {
+    const handler = text(normalized.handlerName)
+    const handlerGreeting = handler ? `Hello ${handler}, ` : "Hello, "
+    const customerText = customer ? ` for ${customer}` : ""
+    if (kind === "overdue") return `${handlerGreeting}invoice ${number}${customerText}${amountText} is overdue. Please follow up with the customer and update the payment status. Mercury Computers Limited.`
+    if (kind === "acknowledgement") return `${handlerGreeting}invoice ${number}${customerText} is awaiting finance review. Please monitor it and provide any information the finance team requests. Mercury Computers Limited.`
+    return `${handlerGreeting}invoice ${number}${customerText} is missing required details. Please provide the missing information so processing can continue. Mercury Computers Limited.`
+  }
   if (kind === "overdue") return `${greeting}invoice ${number}${amountText} is past its due date. Please confirm the payment status. Thank you, Mercury Computers Limited.`
   if (kind === "acknowledgement") return `${greeting}we received invoice ${number}. Our finance team is reviewing it and will confirm once approved. Thank you, Mercury Computers Limited.`
   return `${greeting}while processing invoice ${number}, some required details were missing. Please share an updated copy when convenient. Thank you, Mercury Computers Limited.`
@@ -108,16 +117,18 @@ export const sendKacyberReminder = onRequest(options, async (request, response) 
     if (request.body?.workspaceId !== workspaceId) throw new HttpError(403, "WORKSPACE_FORBIDDEN", "This organisation workspace is not available.")
     const invoiceId = typeof request.body?.invoiceId === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(request.body.invoiceId) ? request.body.invoiceId : null
     const kind = request.body?.kind as ReminderKind
-    if (!invoiceId || !["overdue", "acknowledgement", "missing_details"].includes(kind)) throw new HttpError(400, "INVALID_REMINDER", "The reminder request is invalid.")
+    const audience = (request.body?.audience || "customer") as ReminderAudience
+    if (!invoiceId || !["overdue", "acknowledgement", "missing_details"].includes(kind) || !["customer", "handler"].includes(audience)) throw new HttpError(400, "INVALID_REMINDER", "The reminder request is invalid.")
 
     const db = getFirestore()
     const invoice = await db.doc(`workspaces/${workspaceId}/invoices/${invoiceId}`).get()
     if (!invoice.exists) throw new HttpError(404, "INVOICE_NOT_FOUND", "The invoice was not found.")
     const data = invoice.data()!
     if (!eligible(data, kind)) throw new HttpError(409, "REMINDER_NOT_APPLICABLE", "This follow-up no longer applies to the invoice.")
-    const recipient = phone(data.normalized?.customerPhone)
-    const message = reminder(data, kind)
-    const sendId = `${invoiceId}_${kind}`
+    const recipient = phone(audience === "handler" ? data.normalized?.handlerPhone : data.normalized?.customerPhone, audience)
+    const message = reminder(data, kind, audience)
+    // Preserve existing customer IDs so previously accepted sends remain idempotent.
+    const sendId = audience === "customer" ? `${invoiceId}_${kind}` : `${invoiceId}_${kind}_handler`
     const sendRef = db.doc(`workspaces/${workspaceId}/reminders/${sendId}`)
     const previous = await sendRef.get()
     if (previous.exists && ["accepted", "sent", "delivered", "read"].includes(previous.data()?.status)) {
@@ -139,7 +150,7 @@ export const sendKacyberReminder = onRequest(options, async (request, response) 
     }
 
     const record = {
-      provider: "kacyber", channel: "whatsapp", invoiceId, kind, recipient,
+      provider: "kacyber", channel: "whatsapp", invoiceId, kind, audience, recipient,
       message, status: typeof providerBody.status === "string" ? providerBody.status : "accepted",
       providerMessageId: typeof providerBody.messageId === "string" ? providerBody.messageId : null,
       providerReference: typeof providerBody.kacyberReference === "string" ? providerBody.kacyberReference : null,

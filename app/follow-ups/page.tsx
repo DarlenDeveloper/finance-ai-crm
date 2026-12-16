@@ -26,7 +26,7 @@ type Invoice = {
   id: string
   status: Status
   source?: { originalName?: string }
-  normalized?: { vendorName?: string | null; customerName?: string | null; customerEmail?: string | null; customerPhone?: string | null; invoiceNumber?: string | null; dueDate?: string | null; total?: Money }
+  normalized?: { vendorName?: string | null; customerName?: string | null; customerEmail?: string | null; customerPhone?: string | null; handlerName?: string | null; handlerPhone?: string | null; invoiceNumber?: string | null; dueDate?: string | null; total?: Money }
   payment?: { status?: "paid" | "unpaid" | null }
 }
 
@@ -34,6 +34,8 @@ type FollowUp = {
   id: string
   invoiceId: string
   kind: "overdue" | "acknowledgement" | "missing_details"
+  audience: "customer" | "handler"
+  recipientName: string
   customer: string
   invoiceNumber: string
   channel: Channel
@@ -63,16 +65,17 @@ function buildFollowUps(invoices: Invoice[]): FollowUp[] {
     const number = inv.normalized?.invoiceNumber || inv.id.slice(0, 8)
     const amount = inv.normalized?.total?.amount ?? null
     const overdue = invoicePaymentState(inv) === "overdue"
+    const handler = inv.normalized?.handlerName || "Assigned handler"
 
     if (overdue) {
       list.push({
-        id: `${inv.id}-reminder`, invoiceId: inv.id, kind: "overdue", customer, invoiceNumber: number, channel: inv.normalized?.customerPhone ? "whatsapp" : "email", priority: "high", amount,
+        id: `${inv.id}-reminder`, invoiceId: inv.id, kind: "overdue", audience: "customer", recipientName: customer, customer, invoiceNumber: number, channel: inv.normalized?.customerPhone ? "whatsapp" : "email", priority: "high", amount,
         reason: "Payment overdue",
         message: `Hi, invoice ${number}${amount != null ? ` for ${formatMoney(amount)}` : ""} is past its due date. Could you confirm the payment status?`,
       })
     } else if (inv.status === "needs_review") {
       list.push({
-        id: `${inv.id}-ack`, invoiceId: inv.id, kind: "acknowledgement", customer, invoiceNumber: number, channel: inv.normalized?.customerPhone ? "whatsapp" : "email", priority: "low", amount,
+        id: `${inv.id}-ack`, invoiceId: inv.id, kind: "acknowledgement", audience: "customer", recipientName: customer, customer, invoiceNumber: number, channel: inv.normalized?.customerPhone ? "whatsapp" : "email", priority: "low", amount,
         reason: "Invoice received",
         message: `Thanks for sending invoice ${number}. Our finance team is reviewing it and will confirm once approved.`,
       })
@@ -81,11 +84,29 @@ function buildFollowUps(invoices: Invoice[]): FollowUp[] {
     if (!(inv.normalized?.customerName || inv.normalized?.vendorName) || !inv.normalized?.invoiceNumber) {
       if (["needs_review", "verified"].includes(inv.status)) {
         list.push({
-          id: `${inv.id}-data`, invoiceId: inv.id, kind: "missing_details", customer, invoiceNumber: number, channel: inv.normalized?.customerPhone ? "whatsapp" : "email", priority: "medium", amount,
+          id: `${inv.id}-data`, invoiceId: inv.id, kind: "missing_details", audience: "customer", recipientName: customer, customer, invoiceNumber: number, channel: inv.normalized?.customerPhone ? "whatsapp" : "email", priority: "medium", amount,
           reason: "Missing details",
           message: `While processing ${number}, some required details were missing. Please share an updated copy when convenient.`,
         })
       }
+    }
+
+    if (inv.normalized?.handlerPhone) {
+      if (overdue) list.push({
+        id: `${inv.id}-reminder-handler`, invoiceId: inv.id, kind: "overdue", audience: "handler", recipientName: handler, customer, invoiceNumber: number, channel: "whatsapp", priority: "high", amount,
+        reason: "Handler: payment overdue",
+        message: `Invoice ${number} for ${customer} is overdue. Please follow up and update its payment status.`,
+      })
+      else if (inv.status === "needs_review") list.push({
+        id: `${inv.id}-ack-handler`, invoiceId: inv.id, kind: "acknowledgement", audience: "handler", recipientName: handler, customer, invoiceNumber: number, channel: "whatsapp", priority: "low", amount,
+        reason: "Handler: review pending",
+        message: `Invoice ${number} for ${customer} is awaiting finance review. Please monitor it for information requests.`,
+      })
+      if (["needs_review", "verified"].includes(inv.status) && (!(inv.normalized?.customerName || inv.normalized?.vendorName) || !inv.normalized?.invoiceNumber)) list.push({
+        id: `${inv.id}-data-handler`, invoiceId: inv.id, kind: "missing_details", audience: "handler", recipientName: handler, customer, invoiceNumber: number, channel: "whatsapp", priority: "medium", amount,
+        reason: "Handler: details required",
+        message: `Invoice ${number} for ${customer} is missing required details. Please provide them so processing can continue.`,
+      })
     }
   }
   return list
@@ -125,7 +146,7 @@ export default function FollowUps() {
       const response = await fetch("/api/reminders/kacyber/send", {
         method: "POST",
         headers: { authorization: `Bearer ${await user.getIdToken()}`, "content-type": "application/json" },
-        body: JSON.stringify({ workspaceId, invoiceId: followUp.invoiceId, kind: followUp.kind }),
+        body: JSON.stringify({ workspaceId, invoiceId: followUp.invoiceId, kind: followUp.kind, audience: followUp.audience }),
       })
       const body = await response.json()
       if (!response.ok) throw new Error(body?.error?.message || "The WhatsApp reminder could not be sent.")
@@ -135,7 +156,7 @@ export default function FollowUps() {
     } finally { setSending(null) }
   }
 
-  return <FinancePageShell title="Follow-ups" description="Customer outreach through email and KaCyber WhatsApp, drafted from your invoices.">
+  return <FinancePageShell title="Follow-ups" description="Customer and sales handler outreach through email and KaCyber WhatsApp, drafted from your invoices.">
     <div className="grid gap-4 sm:grid-cols-3">
       <StatCard label="Ready to send" value={`${followUps.length - sent.length}`} detail="Across email and WhatsApp" color="text-[#86efac]" />
       <StatCard label="Email" value={`${counts.email}`} detail="Notices and payment reminders" />
@@ -159,7 +180,7 @@ export default function FollowUps() {
         <table className="w-full min-w-[880px]">
           <thead>
             <tr className="text-left text-[10px] uppercase tracking-widest text-[#555]">
-              <th className="px-5 py-3">Customer / Invoice</th>
+              <th className="px-5 py-3">Recipient / Invoice</th>
               <th className="py-3">Channel</th>
               <th className="py-3">Reason</th>
               <th className="py-3">Message</th>
@@ -174,7 +195,7 @@ export default function FollowUps() {
               const isSent = sent.includes(f.id)
               return (
                 <tr key={f.id} className="border-t border-[#181818] align-top text-sm hover:bg-[#111]">
-                  <td className="px-5 py-4"><p className="font-medium text-[#ddd]">{f.customer}</p><p className="mt-1 font-mono text-[10px] text-[#666]">{f.invoiceNumber}{f.amount != null ? ` · ${formatMoney(f.amount)}` : ""}</p></td>
+                  <td className="px-5 py-4"><div className="flex items-center gap-2"><p className="font-medium text-[#ddd]">{f.recipientName}</p><span className={`rounded-full px-2 py-0.5 text-[9px] ${f.audience === "handler" ? "bg-violet-400/10 text-violet-300" : "bg-sky-400/10 text-sky-300"}`}>{f.audience}</span></div><p className="mt-1 font-mono text-[10px] text-[#666]">{f.invoiceNumber}{f.amount != null ? ` · ${formatMoney(f.amount)}` : ""}{f.audience === "handler" ? ` · ${f.customer}` : ""}</p></td>
                   <td className="py-4"><span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] ${meta.tone}`}><Icon className="h-4 w-4" />{meta.label}</span></td>
                   <td className="py-4 text-xs text-[#aaa]">{f.reason}</td>
                   <td className="py-4 max-w-[340px]"><p className="line-clamp-2 text-[11px] leading-5 text-[#888]">{f.message}</p></td>

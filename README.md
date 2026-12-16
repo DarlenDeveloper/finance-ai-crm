@@ -69,4 +69,4 @@ firebase functions:secrets:set KACYBER_APP_ID --project ledger-ai-d1931
 firebase functions:secrets:set KACYBER_API_KEY --project ledger-ai-d1931
 ```
 
-Vercel routes `/api/integrations/kacyber/status` and `/api/reminders/kacyber/send` to Firebase Functions. Only active super admins, admins, and developers with Follow-ups page access can send. Each invoice and reminder type uses a stable idempotency key, and accepted sends are recorded under `workspaces/{workspaceId}/reminders`.
+Vercel routes `/api/integrations/kacyber/status` and `/api/reminders/kacyber/send` to Firebase Functions. Only active super admins, admins, and developers with Follow-ups page access can send. Customer and assigned sales-handler reminders use separate stable idempotency keys, and accepted sends are recorded under `workspaces/{workspaceId}/reminders`.
